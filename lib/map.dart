@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
+import 'gravity.dart';
+
 class MapPage extends StatefulWidget {
   final ProjectConfig config;
 
@@ -22,6 +24,11 @@ class _MapPageState extends State<MapPage> {
   final MapController mapController = MapController();
   Position? currentPosition;
   bool isLocating = false;
+
+  final GravitySensor gravitySensor = GravitySensor();
+  List<GravitySample> measurementSamples = [];
+  Position? measurementPosition;
+  bool isMeasuring = false;
 
   Future<Position> getCurrentLocation() async {
     if (!kIsWeb) {
@@ -77,6 +84,99 @@ class _MapPageState extends State<MapPage> {
       if (mounted) {
         setState(() {
           isLocating = false;
+        });
+      }
+    }
+  }
+
+  double calculateAverage(List<double> values) {
+    double sum = 0;
+
+    for (double value in values) {
+      sum += value;
+    }
+
+    return sum / values.length;
+  }
+
+  Future<void> measureGravity() async {
+    if (isMeasuring) return;
+
+    setState(() {
+      isMeasuring = true;
+    });
+
+    try {
+      Position position = await getCurrentLocation();
+
+      List<GravitySample> samples = [];
+
+      final stopwatch = Stopwatch()..start();
+
+      for (int i = 0; i < widget.config.count; i++) {
+        final delay =
+            Duration(seconds: i * widget.config.interval) - stopwatch.elapsed;
+
+        if (delay > Duration.zero) {
+          await Future.delayed(delay);
+        }
+
+        if (!mounted) return;
+
+        GravitySample sample = await gravitySensor.read(i);
+
+        samples.add(sample);
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        measurementSamples = samples;
+        measurementPosition = position;
+        currentPosition = position;
+      });
+
+      double averageX = calculateAverage(
+        samples.map((sample) => sample.x).toList(),
+      );
+
+      double averageY = calculateAverage(
+        samples.map((sample) => sample.y).toList(),
+      );
+
+      double averageZ = calculateAverage(
+        samples.map((sample) => sample.z).toList(),
+      );
+
+      bool simulation = samples.any((sample) => sample.source == 'simulation');
+
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(simulation ? 'Wynik symulacji' : 'Wynik pomiaru'),
+          content: Text(
+            'Liczba próbek: ${samples.length}\n\n'
+            'X: ${averageX.toStringAsFixed(3)} m/s²\n'
+            'Y: ${averageY.toStringAsFixed(3)} m/s²\n'
+            'Z: ${averageZ.toStringAsFixed(3)} m/s²',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Błąd pomiaru: $e')));
+    } finally {
+      if (mounted) {
+        setState(() {
+          isMeasuring = false;
         });
       }
     }
@@ -154,12 +254,12 @@ class _MapPageState extends State<MapPage> {
                   backgroundColor: Colors.black,
                   foregroundColor: Colors.white,
                   tooltip: 'Moja lokalizacja',
-                  onPressed: isLocating ? null : locateUser,
+                  onPressed: isLocating || isMeasuring ? null : locateUser,
                   child: const Icon(Icons.my_location),
                 ),
 
                 const SizedBox(height: 8),
-                
+
                 FloatingActionButton(
                   heroTag: 'zoom_in',
                   mini: true,
@@ -201,9 +301,10 @@ class _MapPageState extends State<MapPage> {
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: [
             IconButton(
-              onPressed: null,
+              onPressed: isMeasuring || isLocating ? null : measureGravity,
               icon: const Icon(Icons.play_arrow),
               tooltip: 'Pomiar',
+              color: Colors.white,
               disabledColor: Colors.white54,
             ),
 
