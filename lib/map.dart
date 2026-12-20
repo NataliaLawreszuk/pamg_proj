@@ -5,6 +5,10 @@ import 'login.dart';
 import 'config.dart';
 import 'basemap.dart';
 
+import 'package:flutter/foundation.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
+
 class MapPage extends StatefulWidget {
   final ProjectConfig config;
 
@@ -16,6 +20,67 @@ class MapPage extends StatefulWidget {
 
 class _MapPageState extends State<MapPage> {
   final MapController mapController = MapController();
+  Position? currentPosition;
+  bool isLocating = false;
+
+  Future<Position> getCurrentLocation() async {
+    if (!kIsWeb) {
+      bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+
+      if (!serviceEnabled) {
+        throw Exception('Lokalizacja urządzenia jest wyłączona');
+      }
+
+      LocationPermission permission = await Geolocator.checkPermission();
+
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        throw Exception('Brak uprawnień do lokalizacji');
+      }
+    }
+
+    return await Geolocator.getCurrentPosition(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.high,
+        timeLimit: Duration(seconds: 20),
+      ),
+    );
+  }
+
+  Future<void> locateUser() async {
+    if (isLocating) return;
+
+    setState(() {
+      isLocating = true;
+    });
+
+    try {
+      Position position = await getCurrentLocation();
+
+      if (!mounted) return;
+
+      setState(() {
+        currentPosition = position;
+      });
+
+      mapController.move(LatLng(position.latitude, position.longitude), 17);
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Błąd lokalizacji: $e')));
+    } finally {
+      if (mounted) {
+        setState(() {
+          isLocating = false;
+        });
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -33,10 +98,9 @@ class _MapPageState extends State<MapPage> {
                 Navigator.pushAndRemoveUntil(
                   context,
                   MaterialPageRoute(
-                    builder: (context) =>
-                        LoginPage(config: widget.config)
+                    builder: (context) => LoginPage(config: widget.config),
                   ),
-                  (route) => false
+                  (route) => false,
                 );
               }
             },
@@ -47,13 +111,13 @@ class _MapPageState extends State<MapPage> {
                   children: [
                     Icon(Icons.logout),
                     SizedBox(width: 10),
-                    Text('Wyloguj')
-                  ]
-                )
-              )
-            ]
-          )
-        ]
+                    Text('Wyloguj'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
 
       body: Stack(
@@ -61,7 +125,22 @@ class _MapPageState extends State<MapPage> {
           GeoMap(
             config: widget.config,
             controller: mapController,
-            markers: const [],
+            markers: [
+              if (currentPosition != null)
+                Marker(
+                  point: LatLng(
+                    currentPosition!.latitude,
+                    currentPosition!.longitude,
+                  ),
+                  width: 40,
+                  height: 40,
+                  child: const Icon(
+                    Icons.my_location,
+                    color: Colors.blue,
+                    size: 30,
+                  ),
+                ),
+            ],
           ),
 
           Positioned(
@@ -70,12 +149,24 @@ class _MapPageState extends State<MapPage> {
             child: Column(
               children: [
                 FloatingActionButton(
+                  heroTag: 'location',
+                  mini: true,
+                  backgroundColor: Colors.black,
+                  foregroundColor: Colors.white,
+                  tooltip: 'Moja lokalizacja',
+                  onPressed: isLocating ? null : locateUser,
+                  child: const Icon(Icons.my_location),
+                ),
+
+                const SizedBox(height: 8),
+                
+                FloatingActionButton(
                   heroTag: 'zoom_in',
                   mini: true,
                   onPressed: () {
                     mapController.move(
                       mapController.camera.center,
-                      mapController.camera.zoom + 1
+                      mapController.camera.zoom + 1,
                     );
                   },
                   child: const Icon(Icons.add),
@@ -91,18 +182,17 @@ class _MapPageState extends State<MapPage> {
                   onPressed: () {
                     mapController.move(
                       mapController.camera.center,
-                      mapController.camera.zoom - 1
+                      mapController.camera.zoom - 1,
                     );
                   },
                   child: const Icon(Icons.remove),
                   backgroundColor: Colors.black,
                   foregroundColor: Colors.white,
-                )
-                
-              ]
-            )
-          )
-        ]
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
 
       bottomNavigationBar: BottomAppBar(
@@ -114,39 +204,39 @@ class _MapPageState extends State<MapPage> {
               onPressed: null,
               icon: const Icon(Icons.play_arrow),
               tooltip: 'Pomiar',
-              disabledColor: Colors.white54
+              disabledColor: Colors.white54,
             ),
 
             IconButton(
               onPressed: null,
               icon: const Icon(Icons.save),
               tooltip: 'Zapisz',
-              disabledColor: Colors.white54
+              disabledColor: Colors.white54,
             ),
 
             IconButton(
               onPressed: null,
               icon: const Icon(Icons.refresh),
               tooltip: 'Resetuj',
-              disabledColor: Colors.white54
+              disabledColor: Colors.white54,
             ),
 
             IconButton(
               onPressed: null,
               icon: const Icon(Icons.analytics),
               tooltip: 'Wyniki',
-              disabledColor: Colors.white54
+              disabledColor: Colors.white54,
             ),
 
             IconButton(
               onPressed: null,
               icon: const Icon(Icons.file_download),
               tooltip: 'Eksportuj',
-              disabledColor: Colors.white54
-            )
-          ]
-        )
-      )
+              disabledColor: Colors.white54,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
