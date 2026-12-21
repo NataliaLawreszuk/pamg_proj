@@ -10,6 +10,8 @@ import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
 import 'gravity.dart';
+import 'measurement.dart';
+import 'storage.dart';
 
 class MapPage extends StatefulWidget {
   final ProjectConfig config;
@@ -29,6 +31,37 @@ class _MapPageState extends State<MapPage> {
   List<GravitySample> measurementSamples = [];
   Position? measurementPosition;
   bool isMeasuring = false;
+
+  final MeasurementStore store = MeasurementStore();
+
+  List<Measurement> savedMeasurements = [];
+  DateTime? measurementTime;
+  bool isSaving = false;
+  bool storageReady = false;
+
+  @override
+  void initState() {
+    super.initState();
+    loadMeasurements();
+  }
+
+  Future<void> loadMeasurements() async {
+    try {
+      final measurements = await store.load();
+
+      if (!mounted) return;
+
+      setState(() {
+        savedMeasurements = measurements;
+        storageReady = true;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Błąd odczytu pomiarów: $e')));
+    }
+  }
 
   Future<Position> getCurrentLocation() async {
     if (!kIsWeb) {
@@ -100,7 +133,13 @@ class _MapPageState extends State<MapPage> {
   }
 
   Future<void> measureGravity() async {
-    if (isMeasuring) return;
+    if (isMeasuring ||
+        isSaving ||
+        !storageReady ||
+        measurementSamples.isNotEmpty)
+      return;
+
+    bool saveNow = false;
 
     setState(() {
       isMeasuring = true;
@@ -109,8 +148,10 @@ class _MapPageState extends State<MapPage> {
     try {
       Position position = await getCurrentLocation();
 
-      List<GravitySample> samples = [];
+      if (!mounted) return;
 
+      List<GravitySample> samples = [];
+      final time = DateTime.now();
       final stopwatch = Stopwatch()..start();
 
       for (int i = 0; i < widget.config.count; i++) {
@@ -124,7 +165,6 @@ class _MapPageState extends State<MapPage> {
         if (!mounted) return;
 
         GravitySample sample = await gravitySensor.read(i);
-
         samples.add(sample);
       }
 
@@ -133,6 +173,7 @@ class _MapPageState extends State<MapPage> {
       setState(() {
         measurementSamples = samples;
         measurementPosition = position;
+        measurementTime = time;
         currentPosition = position;
       });
 
@@ -150,24 +191,31 @@ class _MapPageState extends State<MapPage> {
 
       bool simulation = samples.any((sample) => sample.source == 'simulation');
 
-      await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(simulation ? 'Wynik symulacji' : 'Wynik pomiaru'),
-          content: Text(
-            'Liczba próbek: ${samples.length}\n\n'
-            'X: ${averageX.toStringAsFixed(3)} m/s²\n'
-            'Y: ${averageY.toStringAsFixed(3)} m/s²\n'
-            'Z: ${averageZ.toStringAsFixed(3)} m/s²',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('OK'),
+      saveNow =
+          await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: Text(simulation ? 'Wynik symulacji' : 'Wynik pomiaru'),
+              content: Text(
+                'Liczba próbek: ${samples.length}\n\n'
+                'X: ${averageX.toStringAsFixed(3)} m/s²\n'
+                'Y: ${averageY.toStringAsFixed(3)} m/s²\n'
+                'Z: ${averageZ.toStringAsFixed(3)} m/s²\n\n'
+                'Czy zapisać pomiar?',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Później'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Zapisz'),
+                ),
+              ],
             ),
-          ],
-        ),
-      );
+          ) ??
+          false;
     } catch (e) {
       if (!mounted) return;
 
@@ -180,6 +228,123 @@ class _MapPageState extends State<MapPage> {
         });
       }
     }
+
+    if (saveNow && mounted) {
+      await saveMeasurement(ask: false);
+    }
+  }
+
+  Future<void> saveMeasurement({bool ask = true}) async {
+    if (measurementSamples.isEmpty ||
+        measurementPosition == null ||
+        measurementTime == null ||
+        !storageReady ||
+        isMeasuring ||
+        isSaving)
+      return;
+
+    if (ask) {
+      final bool? confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Zapis pomiaru'),
+          content: const Text('Czy zapisać bieżący pomiar?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Anuluj'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Zapisz'),
+            ),
+          ],
+        ),
+      );
+
+      if (!mounted || confirmed != true) return;
+    }
+
+    setState(() {
+      isSaving = true;
+    });
+
+    try {
+      final measurement = Measurement(
+        time: measurementTime!,
+        latitude: measurementPosition!.latitude,
+        longitude: measurementPosition!.longitude,
+        accuracy: measurementPosition!.accuracy,
+        samples: List.of(measurementSamples),
+      );
+
+      final updatedMeasurements = [...savedMeasurements, measurement];
+
+      await store.save(updatedMeasurements);
+
+      if (!mounted) return;
+
+      setState(() {
+        savedMeasurements = updatedMeasurements;
+        measurementSamples = [];
+        measurementPosition = null;
+        measurementTime = null;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Zapisano pomiar. Liczba zapisanych: '
+            '${savedMeasurements.length}',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Błąd zapisu: $e')));
+    } finally {
+      if (mounted) {
+        setState(() {
+          isSaving = false;
+        });
+      }
+    }
+  }
+
+  Future<void> resetMeasurement() async {
+    if (measurementSamples.isEmpty || isMeasuring || isSaving) return;
+
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Reset pomiaru'),
+        content: const Text('Czy usunąć bieżący niezapisany pomiar?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Anuluj'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Resetuj'),
+          ),
+        ],
+      ),
+    );
+
+    if (!mounted || confirmed != true) return;
+
+    setState(() {
+      measurementSamples = [];
+      measurementPosition = null;
+      measurementTime = null;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Niezapisany pomiar został usunięty')),
+    );
   }
 
   @override
@@ -301,7 +466,14 @@ class _MapPageState extends State<MapPage> {
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: [
             IconButton(
-              onPressed: isMeasuring || isLocating ? null : measureGravity,
+              onPressed:
+                  isMeasuring ||
+                      isLocating ||
+                      isSaving ||
+                      !storageReady ||
+                      measurementSamples.isNotEmpty
+                  ? null
+                  : measureGravity,
               icon: const Icon(Icons.play_arrow),
               tooltip: 'Pomiar',
               color: Colors.white,
@@ -309,16 +481,26 @@ class _MapPageState extends State<MapPage> {
             ),
 
             IconButton(
-              onPressed: null,
+              onPressed:
+                  isMeasuring ||
+                      isSaving ||
+                      !storageReady ||
+                      measurementSamples.isEmpty
+                  ? null
+                  : () => saveMeasurement(),
               icon: const Icon(Icons.save),
               tooltip: 'Zapisz',
+              color: Colors.white,
               disabledColor: Colors.white54,
             ),
 
             IconButton(
-              onPressed: null,
+              onPressed: isMeasuring || isSaving || measurementSamples.isEmpty
+                  ? null
+                  : resetMeasurement,
               icon: const Icon(Icons.refresh),
               tooltip: 'Resetuj',
+              color: Colors.white,
               disabledColor: Colors.white54,
             ),
 
