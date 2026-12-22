@@ -1,346 +1,212 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:latlong2/latlong.dart';
 
+import 'config.dart';
+import 'basemap.dart';
+import 'measurement.dart';
 
-class ResultsPage extends StatefulWidget {
-  const ResultsPage({super.key});
+class ResultsPage extends StatelessWidget {
+  final ProjectConfig config;
+  final List<Measurement> measurements;
 
-  @override
-  State<ResultsPage> createState() => _ResultsPageState();
-}
-
-class _ResultsPageState extends State<ResultsPage> {
-  List<File> routeFiles = [];
-  bool isLoading = true;
-
-  @override
-  void initState() {
-    super.initState();
-    loadRoutes();
-  }
-
-  Future<void> loadRoutes() async {
-    final directory = await getApplicationDocumentsDirectory();
-    final files = directory
-        .listSync()
-        .whereType<File>()
-        .where((file) {
-          final name = file.path.split(Platform.pathSeparator).last;
-          return name.toLowerCase().endsWith('.geojson') &&
-              name.startsWith('trasa_');
-        })
-        .toList();
-
-    files.sort(
-      (a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()),
-    );
-
-    if (!mounted) return;
-
-    setState(() {
-      routeFiles = files;
-      isLoading = false;
-    });
-  }
-
-  Future<void> deleteRoute(File file) async {
-    await file.delete();
-    await loadRoutes();
-  }
+  const ResultsPage({
+    super.key,
+    required this.config,
+    required this.measurements,
+  });
 
   String formatDate(DateTime date) {
     final day = date.day.toString().padLeft(2, '0');
     final month = date.month.toString().padLeft(2, '0');
-    final year = date.year.toString();
     final hour = date.hour.toString().padLeft(2, '0');
     final minute = date.minute.toString().padLeft(2, '0');
-    return '$day.$month.$year $hour:$minute';
+    final second = date.second.toString().padLeft(2, '0');
+
+    return '$day.$month.${date.year} $hour:$minute:$second';
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Zapisane wyniki'),
-        leading: IconButton(
-          icon: const Icon(Icons.close),
-          tooltip: 'Wróć do mapy',
-          onPressed: () {
-            Navigator.popUntil(context, (route) => route.isFirst);
-          },
-        ),
+        title: const Text('Zapisane pomiary'),
+        backgroundColor: config.primary,
+        foregroundColor: Colors.white,
       ),
-      body: isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : routeFiles.isEmpty
-              ? const Center(
-                  child: Text(
-                    'Brak zapisanych tras',
-                    style: TextStyle(fontSize: 20),
-                  ),
-                )
-              : ListView.builder(
-                  itemCount: routeFiles.length,
-                  itemBuilder: (context, index) {
-                    final file = routeFiles[index];
-                    final fileName = file.path.split(Platform.pathSeparator).last;
+      body: measurements.isEmpty
+          ? const Center(
+              child: Text('Brak zapisanych pomiarów'),
+            )
+          : ListView.builder(
+              itemCount: measurements.length,
+              itemBuilder: (context, index) {
+                final measurement = measurements[index];
 
-                    return ListTile(
-                      leading: const CircleAvatar(child: Icon(Icons.route)),
-                      title: Text(
-                        fileName,
-                        style: const TextStyle(fontWeight: FontWeight.bold),
+                return ListTile(
+                  leading: const Icon(Icons.location_on),
+                  title: Text('Pomiar ${index + 1}'),
+                  subtitle: Text(
+                    '${formatDate(measurement.time)}\n'
+                    '${measurement.isSimulation ? 'Symulacja' : 'Pomiar czujnika'}',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => MeasurementDetailsPage(
+                          config: config,
+                          measurements: measurements,
+                          selectedIndex: index,
+                        ),
                       ),
-                      subtitle: Text(formatDate(file.lastModifiedSync())),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.delete),
-                        onPressed: () {
-                          showDialog(
-                            context: context,
-                            builder: (context) {
-                              return AlertDialog(
-                                title: const Text('Usuń trasę'),
-                                content: const Text(
-                                    'Czy na pewno chcesz usunąć trasę?'),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () {
-                                      Navigator.pop(context);
-                                    },
-                                    child: const Text('Anuluj'),
-                                  ),
-                                  TextButton(
-                                    onPressed: () async {
-                                      Navigator.pop(context);
-                                      await deleteRoute(file);
-                                    },
-                                    child: const Text('Usuń'),
-                                  ),
-                                ],
-                              );
-                            },
-                          );
-                        },
-                      ),
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => RouteDetailsPage(filePath: file.path),
-                          ),
-                        );  
-                      },
                     );
                   },
-                ),
+                );
+              },
+            ),
     );
   }
 }
 
-class RouteDetailsPage extends StatefulWidget {
-    final String filePath;
-    const RouteDetailsPage({super.key, required this.filePath});
- 
-    @override
-    State<RouteDetailsPage> createState() => _RouteDetailsPageState();
-}
- 
-class _RouteDetailsPageState extends State<RouteDetailsPage> {
-    List<LatLng> routePoints = [];
-    double distance = 0.0;
-    Duration duration = Duration.zero;
-    double averageSpeed = 0.0;
-    bool isLoading = true;
+class MeasurementDetailsPage extends StatelessWidget {
+  final ProjectConfig config;
+  final List<Measurement> measurements;
+  final int selectedIndex;
 
-    @override
-    void initState() {
-      super.initState();
-      loadRoute();
-    }
-
-    Future<void> loadRoute() async {
-      try {
-        final file = File(widget.filePath);
-        final content = await file.readAsString();
-        final geoJson = jsonDecode(content);
-
-        final pointsData = geoJson['properties']['points'] as List;
-
-        routePoints = pointsData.map((points) => LatLng(
-          (points['latitude'] as num).toDouble(),
-          (points['longitude'] as num).toDouble()
-        )).toList();
-
-        final distanceCalculator = const Distance();
-        double totalDistance = 0.0;
-
-        for (int i = 1; i < routePoints.length; i++) {
-          totalDistance += distanceCalculator.as(
-            LengthUnit.Meter,
-            routePoints[i-1],
-            routePoints[i]
-          );
-        }
-
-        final timestamps = pointsData
-          .map((point) => point['timestamp'])
-          .where((timestamp) => timestamp != null)
-          .map((timestamp) => DateTime.parse(timestamp.toString()))
-          .toList();
-
-        if (timestamps.length >= 2) {
-          final startTime = timestamps.first;
-          final endTime = timestamps.last;
-          duration = endTime.difference(startTime);
-        }
-
-        if (duration.inSeconds > 0) {
-          averageSpeed = (totalDistance / duration.inSeconds) * 3.6;
-        } else {
-          averageSpeed = 0.0;
-        }
-
-        if (!mounted) return;
-
-        setState(() {
-          isLoading = false;
-        });
-      } catch (e) {
-        print('Blad wczytywania strony; $e');
-        if (!mounted) return;
-
-        setState(() {
-          isLoading = false;
-        });
-      }
-    }
-
-    String formatDuration(Duration duration) {
-      final hours = duration.inHours;
-      final minutes = duration.inMinutes.remainder(60);
-      final seconds = duration.inSeconds.remainder(60);
-
-      if (hours > 0) {
-        return '$hours h $minutes m $seconds s';
-      } else {
-        return '$minutes m $seconds s';
-      }
-    }
-
-    @override
-    Widget build(BuildContext context) {
-      if (isLoading) {
-        return const Scaffold(body: Center(child: CircularProgressIndicator()));
-      }
-
-      if (routePoints.length < 2) {
-        return Scaffold(
-          appBar: AppBar(title: const Text('Wynik nieprawidłowy')),
-          body: Center(child: Text('Brak wystarczającej liczby danych')),
-        );
-      }
-
-      final center = routePoints.first;
-
-      return Scaffold(
-        appBar: AppBar(
-          title: const Text('Wyniki trasy'),
-          leading: IconButton(
-            icon: const Icon(Icons.close),
-            tooltip: 'Zamknij',
-            onPressed: () {
-              Navigator.popUntil(context, (route) => route.isFirst);
-            },
-          )
-        ),
-
-        body: Column(
-          children: [
-            Expanded(
-              child: FlutterMap(
-                options: MapOptions(initialCenter: center, initialZoom: 15),
-                children: [
-                  TileLayer(
-                    urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                    userAgentPackageName: 'com.example.pamg_labs',
-                    maxZoom: 10,
-                  ),
-                  PolylineLayer(polylines: [Polyline(points: routePoints, strokeWidth: 5)])
-                ]
-              ),
-            ),
-
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Text(
-                      'Statystyki mapy',
-                      style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)
-                    ),
-                    const SizedBox(height: 35),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        _Statistic(
-                          icon: Icons.route,
-                          title: 'Odległość',
-                          value: '${(distance/1000).toStringAsFixed(2)} km'
-                        ),
-
-                        _Statistic(
-                          icon: Icons.timer,
-                          title: 'Czas',
-                          value: formatDuration(duration)
-                        ),
-
-                        _Statistic(
-                          icon: Icons.speed,
-                          title: 'Średnia prędkość',
-                          value: '${averageSpeed.toStringAsFixed(2)} km/h'
-                        )
-                      ],
-                    )
-                  ],
-                )
-              )
-            )
-          ]
-        )
-      );
-    }
-}
-
-class _Statistic extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String value;
-
-  const _Statistic({
-    required this.icon,
-    required this.title,
-    required this.value
+  const MeasurementDetailsPage({
+    super.key,
+    required this.config,
+    required this.measurements,
+    required this.selectedIndex,
   });
+
+  DataRow calculateStatistics(String axis, List<double> values) {
+    double minimum = values.first;
+    double maximum = values.first;
+    double sum = 0;
+
+    for (double value in values) {
+      if (value < minimum) {
+        minimum = value;
+      }
+
+      if (value > maximum) {
+        maximum = value;
+      }
+
+      sum += value;
+    }
+
+    double average = sum / values.length;
+
+    return DataRow(
+      cells: [
+        DataCell(Text(axis)),
+        DataCell(Text(minimum.toStringAsFixed(3))),
+        DataCell(Text(maximum.toStringAsFixed(3))),
+        DataCell(Text(average.toStringAsFixed(3))),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Expanded(
-      child: Column(
+    final measurement = measurements[selectedIndex];
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('Pomiar ${selectedIndex + 1}'),
+        backgroundColor: config.primary,
+        foregroundColor: Colors.white,
+      ),
+      body: Column(
         children: [
-          Icon(icon, size: 35),
-          const SizedBox(height: 8),
-          Text(title, textAlign: TextAlign.center),
-          const SizedBox(height: 5),
-          Text(value, textAlign: TextAlign.center, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold))
-        ]
-      )
+          Expanded(
+            child: GeoMap(
+              config: config,
+              center: LatLng(
+                measurement.latitude,
+                measurement.longitude,
+              ),
+              zoom: 16,
+              markers: [
+                for (int i = 0; i < measurements.length; i++)
+                  if (i != selectedIndex)
+                    Marker(
+                      point: LatLng(
+                        measurements[i].latitude,
+                        measurements[i].longitude,
+                      ),
+                      child: const Icon(
+                        Icons.location_on,
+                        color: Colors.blue,
+                        size: 30,
+                      ),
+                    ),
+                Marker(
+                  point: LatLng(
+                    measurement.latitude,
+                    measurement.longitude,
+                  ),
+                  child: const Icon(
+                    Icons.location_on,
+                    color: Colors.red,
+                    size: 40,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                const Text(
+                  'Statystyki pomiaru [m/s²]',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                Text(
+                  measurement.isSimulation
+                      ? 'Wyniki symulacji'
+                      : 'Wyniki czujnika',
+                ),
+                Text('Liczba próbek: ${measurement.samples.length}'),
+                const SizedBox(height: 10),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: DataTable(
+                    columns: const [
+                      DataColumn(label: Text('Oś')),
+                      DataColumn(label: Text('Min')),
+                      DataColumn(label: Text('Max')),
+                      DataColumn(label: Text('Średnia')),
+                    ],
+                    rows: [
+                      calculateStatistics(
+                        'X',
+                        measurement.samples.map((s) => s.x).toList(),
+                      ),
+                      calculateStatistics(
+                        'Y',
+                        measurement.samples.map((s) => s.y).toList(),
+                      ),
+                      calculateStatistics(
+                        'Z',
+                        measurement.samples.map((s) => s.z).toList(),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

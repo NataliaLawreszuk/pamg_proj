@@ -12,6 +12,7 @@ import 'package:latlong2/latlong.dart';
 import 'gravity.dart';
 import 'measurement.dart';
 import 'storage.dart';
+import 'results.dart';
 
 class MapPage extends StatefulWidget {
   final ProjectConfig config;
@@ -505,9 +506,22 @@ class _MapPageState extends State<MapPage> {
             ),
 
             IconButton(
-              onPressed: null,
+              onPressed: isMeasuring || isSaving || !storageReady
+                  ? null
+                  : () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => ResultsPage(
+                            config: widget.config,
+                            measurements: List.of(savedMeasurements),
+                          ),
+                        ),
+                      );
+                    },
               icon: const Icon(Icons.analytics),
               tooltip: 'Wyniki',
+              color: Colors.white,
               disabledColor: Colors.white54,
             ),
 
