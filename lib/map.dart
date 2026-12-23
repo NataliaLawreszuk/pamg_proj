@@ -13,6 +13,7 @@ import 'gravity.dart';
 import 'measurement.dart';
 import 'storage.dart';
 import 'results.dart';
+import 'export.dart';
 
 class MapPage extends StatefulWidget {
   final ProjectConfig config;
@@ -348,6 +349,104 @@ class _MapPageState extends State<MapPage> {
     );
   }
 
+  Future<void> exportMeasurements() async {
+    if (isMeasuring ||
+        isLocating ||
+        isSaving ||
+        !storageReady ||
+        savedMeasurements.isEmpty) {
+      return;
+    }
+
+    setState(() {
+      isSaving = true;
+    });
+
+    try {
+      final bool? confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Eksport pomiarów'),
+          content: Text(
+            'Czy wyeksportować wszystkie zapisane pomiary '
+            '(${savedMeasurements.length})?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Anuluj'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Eksportuj'),
+            ),
+          ],
+        ),
+      );
+
+      if (!mounted || confirmed != true) return;
+
+      final fileName =
+          'geograv_${DateTime.now().millisecondsSinceEpoch}.geojson';
+
+      final exporter = GeoJsonExporter();
+
+      final result = await exporter.save(savedMeasurements, fileName);
+
+      if (!mounted) return;
+
+      if (!kIsWeb && result == null) return;
+
+      if (kIsWeb) {
+        final bool? downloaded = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Potwierdzenie eksportu'),
+            content: Text(
+              'Sprawdź, czy plik $fileName został pobrany. '
+              'Czy można wyczyścić zapisane pomiary?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Zachowaj pomiary'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Potwierdź'),
+              ),
+            ],
+          ),
+        );
+
+        if (!mounted || downloaded != true) return;
+      }
+
+      await store.save([]);
+
+      if (!mounted) return;
+
+      setState(() {
+        savedMeasurements = [];
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Wyeksportowano pomiary do GeoJSON')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Błąd eksportu: $e')));
+    } finally {
+      if (mounted) {
+        setState(() {
+          isSaving = false;
+        });
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -526,9 +625,17 @@ class _MapPageState extends State<MapPage> {
             ),
 
             IconButton(
-              onPressed: null,
+              onPressed:
+                  isMeasuring ||
+                      isLocating ||
+                      isSaving ||
+                      !storageReady ||
+                      savedMeasurements.isEmpty
+                  ? null
+                  : exportMeasurements,
               icon: const Icon(Icons.file_download),
               tooltip: 'Eksportuj',
+              color: Colors.white,
               disabledColor: Colors.white54,
             ),
           ],
